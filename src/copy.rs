@@ -24,6 +24,10 @@ use crate::data_control::{
 use crate::seat_data::SeatData;
 use crate::utils::is_text;
 
+mod handle;
+pub use handle::CopyHandle;
+use handle::SharedSources;
+
 const TEXT_PLAIN_MIME: &str = "text/plain";
 
 /// The clipboard to operate on.
@@ -254,6 +258,7 @@ struct State {
     // number of requests to serve was limited and the last request was served.
     should_quit: bool,
     data_sources: HashMap<String, DataSourceStorage>,
+    shared_sources: Option<SharedSources>,
     serve_requests: ServeRequests,
     // An error that occurred while serving a request, if any.
     error: Option<DataSourceError>,
@@ -310,7 +315,11 @@ impl_dispatch_source!(State, |state: &mut Self,
 
             // I'm not sure if it's the compositor's responsibility to check that the mime type is
             // valid. Let's check here just in case.
-            let data_source = match state.data_sources.get_mut(&mime_type) {
+            let source_data = match &state.shared_sources {
+                Some(shared) => shared.get(&mime_type),
+                None => state.data_sources.get(&mime_type).cloned(),
+            };
+            let data_source = match source_data {
                 Some(source) => source,
                 None => {
                     return;
@@ -517,6 +526,15 @@ impl Options {
 }
 
 impl PreparedCopy {
+    /// Allows the publisher to discard this copy's payload without changing any seat's selection.
+    pub fn clear_handle(&mut self) -> CopyHandle {
+        let state = &mut self.state;
+        state
+            .shared_sources
+            .get_or_insert_with(|| SharedSources::new(std::mem::take(&mut state.data_sources)))
+            .handle()
+    }
+
     /// Starts serving copy requests.
     ///
     /// This function **blocks** until all requests are served or the clipboard is taken over by
@@ -600,6 +618,7 @@ fn get_devices(
         got_primary_selection: false,
         should_quit: false,
         data_sources: HashMap::new(),
+        shared_sources: None,
         serve_requests: ServeRequests::default(),
         error: None,
     };
@@ -788,7 +807,7 @@ pub fn prepare_copy_multi(
     prepare_copy_internal(options, sources, None)
 }
 
-fn prepare_copy_internal(
+pub(crate) fn prepare_copy_internal(
     options: Options,
     sources: Vec<MimeSource>,
     socket_name: Option<OsString>,

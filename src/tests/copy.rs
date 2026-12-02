@@ -48,6 +48,68 @@ fn clear_test() {
 }
 
 #[test]
+fn clearing_one_copy_preserves_another_seats_selection() {
+    let server = TestServer::new();
+    server
+        .display
+        .handle()
+        .create_global::<State, ZwlrDataControlManagerV1, ()>(2, ());
+    let (tx, rx) = channel();
+    let state = State {
+        seats: ["left", "right"]
+            .map(|name| (name.into(), SeatInfo::default()))
+            .into(),
+        selection_updated_sender: Some(tx),
+        ..Default::default()
+    };
+    state.create_seats(&server);
+    let socket = server.socket_name().to_owned();
+    server.run(state);
+    let text = |s: &[u8]| MimeSource {
+        source: Source::Bytes(s.into()),
+        mime_type: MimeType::Text,
+    };
+    let sources = vec![
+        text(b"remote"),
+        MimeSource {
+            source: Source::Bytes(b"owner"[..].into()),
+            mime_type: MimeType::Specific("application/owner".into()),
+        },
+    ];
+    let (ready, handle) = channel();
+    let writer_socket = socket.clone();
+    std::thread::spawn(move || {
+        let mut prepared =
+            prepare_copy_internal(Options::new(), sources, Some(writer_socket)).unwrap();
+        ready.send(prepared.clear_handle()).unwrap();
+        prepared.serve().unwrap();
+    });
+    let handle = handle.recv().unwrap();
+    for _ in 0..2 {
+        rx.recv().unwrap();
+    }
+    let mut opts = Options::new();
+    opts.seat(Seat::Specific("right".into()));
+    copy_internal(opts, vec![text(b"local")], Some(socket.clone())).unwrap();
+    rx.recv().unwrap();
+    assert!(!handle.clear_if_matches("application/owner", b"wrong"));
+    assert!(handle.clear_if_matches("application/owner", b"owner"));
+    for (seat, expected) in [("left", ""), ("right", "local")] {
+        let (mut pipe, _) = get_contents_internal(
+            paste::ClipboardType::Regular,
+            paste::Seat::Specific(seat),
+            paste::MimeType::Text,
+            Some(socket.clone()),
+        )
+        .unwrap();
+        let mut value = String::new();
+        pipe.read_to_string(&mut value).unwrap();
+        assert_eq!(value, expected);
+    }
+    clear_internal(ClipboardType::Regular, Seat::All, Some(socket)).unwrap();
+}
+
+#[test]
 fn copy_test() {
     let server = TestServer::new();
     server
