@@ -143,7 +143,6 @@ pub struct Options {
 pub struct PreparedCopy {
     queue: EventQueue<State>,
     state: State,
-    sources: Vec<data_control::Source>,
 }
 
 /// Errors that can occur for copying the source data to a temporary file.
@@ -251,6 +250,12 @@ struct DataSource {
     source: DataSourceStorage,
 }
 
+struct Selection {
+    source: data_control::Source,
+    device: data_control::Device,
+    primary: bool,
+}
+
 struct State {
     common: common::State,
     got_primary_selection: bool,
@@ -259,6 +264,7 @@ struct State {
     should_quit: bool,
     data_sources: HashMap<String, DataSourceStorage>,
     shared_sources: Option<SharedSources>,
+    selections: Vec<Selection>,
     serve_requests: ServeRequests,
     // An error that occurred while serving a request, if any.
     error: Option<DataSourceError>,
@@ -526,13 +532,13 @@ impl Options {
 }
 
 impl PreparedCopy {
-    /// Allows the publisher to discard this copy's payload without changing any seat's selection.
+    /// Allows the publisher to revoke the selections still owned by this copy.
     pub fn clear_handle(&mut self) -> CopyHandle {
         let state = &mut self.state;
         state
             .shared_sources
             .get_or_insert_with(|| SharedSources::new(std::mem::take(&mut state.data_sources)))
-            .handle()
+            .handle(&state.common.clipboard_manager, self.queue.handle())
     }
 
     /// Starts serving copy requests.
@@ -547,7 +553,7 @@ impl PreparedCopy {
                 .map_err(Error::WaylandCommunication)?;
 
             // Check if all sources have been destroyed.
-            let all_destroyed = self.sources.iter().all(|x| !x.is_alive());
+            let all_destroyed = self.state.selections.iter().all(|s| !s.source.is_alive());
             if all_destroyed {
                 self.state.should_quit = true;
             }
@@ -619,6 +625,7 @@ fn get_devices(
         should_quit: false,
         data_sources: HashMap::new(),
         shared_sources: None,
+        selections: Vec::new(),
         serve_requests: ServeRequests::default(),
         error: None,
     };
@@ -893,7 +900,7 @@ pub(crate) fn prepare_copy_internal(
     });
 
     // Create the data sources and set them as selections.
-    let sources = devices_iter
+    state.selections = devices_iter
         .map(|(device, primary)| {
             let data_source = state
                 .common
@@ -914,15 +921,15 @@ pub(crate) fn prepare_copy_internal(
             if let ServeRequests::Only(0) = state.serve_requests {
                 data_source.destroy();
             }
-            data_source
+            Selection {
+                source: data_source,
+                device: device.clone(),
+                primary,
+            }
         })
         .collect::<Vec<_>>();
 
-    Ok(PreparedCopy {
-        queue,
-        state,
-        sources,
-    })
+    Ok(PreparedCopy { queue, state })
 }
 
 /// Copies data to the clipboard.

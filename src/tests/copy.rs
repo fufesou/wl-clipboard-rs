@@ -92,8 +92,17 @@ fn clearing_one_copy_preserves_another_seats_selection() {
     opts.seat(Seat::Specific("right".into()));
     copy_internal(opts, vec![text(b"local")], Some(socket.clone())).unwrap();
     rx.recv().unwrap();
-    assert!(!handle.clear_if_matches("application/owner", b"wrong"));
-    assert!(handle.clear_if_matches("application/owner", b"owner"));
+    assert!(!handle
+        .clear_if_matches("application/owner", b"wrong")
+        .unwrap());
+    assert!(handle
+        .clear_if_matches("application/owner", b"owner")
+        .unwrap());
+    let offer = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert!(offer.iter().any(|mime| mime == "text/plain"));
     for (seat, expected) in [("left", ""), ("right", "local")] {
         let (mut pipe, _) = get_contents_internal(
             paste::ClipboardType::Regular,
